@@ -13,7 +13,7 @@ func main() {
 
 	c := crawler.New(&crawler.Config{
 		InitialURL:  URL,
-		MaxDepth:    3,
+		MaxDepth:    2,
 		WorkerCount: 10,
 	})
 
