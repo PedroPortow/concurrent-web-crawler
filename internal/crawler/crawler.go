@@ -3,10 +3,8 @@ package crawler
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 
 	"golang.org/x/net/html"
@@ -47,17 +45,11 @@ type Crawler struct {
 }
 
 func New(config *Config) *Crawler {
-	jobBuffer := config.WorkerCount * 128
-	jobBuffer = min(jobBuffer, 1024)
-
-	resultBuffer := config.WorkerCount * 64
-	resultBuffer = min(resultBuffer, 512)
-
 	return &Crawler{
 		config:  config,
-		client:  http.DefaultClient,
-		jobs:    make(chan Job, jobBuffer),
-		results: make(chan Result, resultBuffer),
+		client:  &http.Client{},
+		jobs:    make(chan Job, min(config.WorkerCount*128, 1024)),
+		results: make(chan Result, min(config.WorkerCount*64, 512)),
 		visited: make(map[string]bool),
 	}
 }
@@ -77,15 +69,14 @@ func (c *Crawler) Run(ctx context.Context) {
 
 	for result := range c.results {
 		if result.Page.URL == "" {
+			c.wg.Done()
 			continue
 		}
 
 		fmt.Printf("URL -> %s LINKS -> %d\n", result.Page.URL, len(result.Page.Links))
 
-		nextDepth := result.Job.Depth + 1
-
 		for _, link := range result.Page.Links {
-			c.queueIfNew(link, nextDepth)
+			c.queueIfNew(link, result.Job.Depth+1)
 		}
 
 		c.wg.Done()
@@ -127,13 +118,13 @@ func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
 		return Page{}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", job.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, job.URL, nil)
 	if err != nil {
 		fmt.Println(err)
 		return Page{}
 	}
 
-	req.Header.Set("User-agent", "crawling go")
+	req.Header.Set("User-Agent", "crawling go")
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -142,14 +133,7 @@ func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		fmt.Println(err)
-		return Page{}
-	}
-
-	node, err := html.Parse(strings.NewReader(string(body)))
-
+	node, err := html.Parse(resp.Body)
 	if err != nil {
 		fmt.Println(err)
 		return Page{}
