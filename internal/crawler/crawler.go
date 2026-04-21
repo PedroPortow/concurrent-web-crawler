@@ -1,11 +1,13 @@
 package crawler
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"golang.org/x/net/html"
 )
@@ -16,95 +18,146 @@ type Config struct {
 	WorkerCount int
 }
 
+type Job struct {
+	URL   string
+	Depth int
+}
+
+type Page struct {
+	URL   string
+	Links []string
+}
+
+type Result struct {
+	Job  Job
+	Page Page
+}
+
 type Crawler struct {
-	config  *Config
+	config *Config
+	client *http.Client
+
+	jobs    chan Job
+	results chan Result
+
 	visited map[string]bool
+
+	mu sync.Mutex
+	wg sync.WaitGroup
 }
 
 func New(config *Config) *Crawler {
-	return &Crawler{config, make(map[string]bool)}
+	jobBuffer := config.WorkerCount * 128
+	jobBuffer = min(jobBuffer, 1024)
+
+	resultBuffer := config.WorkerCount * 64
+	resultBuffer = min(resultBuffer, 512)
+
+	return &Crawler{
+		config:  config,
+		client:  http.DefaultClient,
+		jobs:    make(chan Job, jobBuffer),
+		results: make(chan Result, resultBuffer),
+		visited: make(map[string]bool),
+	}
 }
 
-func (c *Crawler) Run() {
-	c.fetch(c.config.InitialURL, 0)
+func (c *Crawler) Run(ctx context.Context) {
+	for i := 0; i < c.config.WorkerCount; i++ {
+		go c.worker(ctx)
+	}
+
+	c.queueIfNew(c.config.InitialURL, 0)
+
+	go func() {
+		c.wg.Wait()
+		close(c.jobs)
+		close(c.results)
+	}()
+
+	for result := range c.results {
+		if result.Page.URL == "" {
+			continue
+		}
+
+		fmt.Printf("URL -> %s LINKS -> %d\n", result.Page.URL, len(result.Page.Links))
+
+		nextDepth := result.Job.Depth + 1
+
+		for _, link := range result.Page.Links {
+			c.queueIfNew(link, nextDepth)
+		}
+
+		c.wg.Done()
+	}
 }
 
-// func (c *Crawler) worker(results chan<- string) {
-// 	for url := range results {
-// 		c.fetch(url)
-// 	}
-// }
+func (c *Crawler) worker(ctx context.Context) {
+	for job := range c.jobs {
+		page := c.fetchAndParse(ctx, job)
+		c.results <- Result{Job: job, Page: page}
+	}
+}
 
-func (c *Crawler) fetch(pageURL string, depth int) {
+func (c *Crawler) queueIfNew(link string, depth int) {
+	if link == "" {
+		return
+	}
+
 	if depth > c.config.MaxDepth {
 		return
 	}
 
-	if c.visited[pageURL] {
+	c.mu.Lock()
+	if c.visited[link] {
+		c.mu.Unlock()
 		return
 	}
-	c.visited[pageURL] = true
+	c.visited[link] = true
+	c.mu.Unlock()
 
-	baseURL, err := url.Parse(pageURL)
+	c.wg.Add(1)
+	c.jobs <- Job{URL: link, Depth: depth}
+}
+
+func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
+	baseURL, err := url.Parse(job.URL)
 	if err != nil {
 		fmt.Println(err)
-		return
+		return Page{}
 	}
 
-	req, err := http.NewRequest("GET", pageURL, nil)
-
+	req, err := http.NewRequestWithContext(ctx, "GET", job.URL, nil)
 	if err != nil {
 		fmt.Println(err)
-		return
+		return Page{}
 	}
 
 	req.Header.Set("User-agent", "crawling go")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.client.Do(req)
 	if err != nil {
 		fmt.Println(err)
-		return
+		return Page{}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		fmt.Println(err)
-		return
+		return Page{}
 	}
 
-	node, err := c.parse(string(body))
+	node, err := html.Parse(strings.NewReader(string(body)))
+
 	if err != nil {
 		fmt.Println(err)
-		return
+		return Page{}
 	}
 
-	title := extractTitle(node)
 	links := extractLinks(node, baseURL)
 
-	fmt.Println("LEVEL DA RECURSAO -> %i", depth)
-	fmt.Println(title)
-	fmt.Println(len(links))
-	for _, link := range links {
-		c.fetch(link, depth+1)
-	}
-
-}
-
-func extractTitle(node *html.Node) string {
-	var title string
-	var walk func(*html.Node)
-
-	walk = func(node *html.Node) {
-		if node.Type == html.ElementNode && node.Data == "title" {
-			title = node.FirstChild.Data
-		}
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child)
-		}
-	}
-	walk(node)
-	return title
+	return Page{URL: job.URL, Links: links}
 }
 
 func extractLinks(node *html.Node, baseURL *url.URL) []string {
@@ -129,39 +182,4 @@ func extractLinks(node *html.Node, baseURL *url.URL) []string {
 	}
 	walk(node)
 	return links
-}
-
-func normalizeLink(rawLink string, baseURL *url.URL) (string, bool) {
-	rawLink = strings.TrimSpace(rawLink)
-	if rawLink == "" {
-		return "", false
-	}
-
-	parsedLink, err := url.Parse(rawLink)
-	if err != nil {
-		return "", false
-	}
-
-	resolvedLink := baseURL.ResolveReference(parsedLink)
-	resolvedLink.Fragment = ""
-
-	if resolvedLink.Scheme != "http" && resolvedLink.Scheme != "https" {
-		return "", false
-	}
-
-	if resolvedLink.Host != baseURL.Host {
-		return "", false
-	}
-
-	return resolvedLink.String(), true
-}
-
-func (c *Crawler) parse(body string) (*html.Node, error) {
-	node, err := html.Parse(strings.NewReader(body))
-
-	if err != nil {
-		return nil, err
-	}
-
-	return node, nil
 }
