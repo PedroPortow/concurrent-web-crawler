@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"sync"
 
-	"golang.org/x/net/html"
+	"github.com/PuerkitoBio/goquery"
 )
 
 type Config struct {
@@ -21,9 +21,19 @@ type Job struct {
 	Depth int
 }
 
+type Product struct {
+	Title        string `json:"title"`
+	ProductURL   string `json:"product_url"`
+	ImageURL     string `json:"image_url"`
+	Price        string `json:"price"`
+	Availability string `json:"availability"`
+	Rating       string `json:"rating"`
+}
+
 type Page struct {
-	URL   string
-	Links []string
+	URL      string
+	Links    []string
+	Products []Product
 }
 
 type Result struct {
@@ -54,7 +64,10 @@ func New(config *Config) *Crawler {
 	}
 }
 
-func (c *Crawler) Run(ctx context.Context) {
+func (c *Crawler) Run(ctx context.Context) []Product {
+	productIndex := make(map[string]int)
+	var products []Product
+
 	for i := 0; i < c.config.WorkerCount; i++ {
 		go c.worker(ctx)
 	}
@@ -73,7 +86,19 @@ func (c *Crawler) Run(ctx context.Context) {
 			continue
 		}
 
-		fmt.Printf("URL -> %s LINKS -> %d\n", result.Page.URL, len(result.Page.Links))
+		for _, product := range result.Page.Products {
+			if product.ProductURL == "" {
+				continue
+			}
+
+			if idx, exists := productIndex[product.ProductURL]; exists {
+				products[idx] = product
+				continue
+			}
+
+			productIndex[product.ProductURL] = len(products)
+			products = append(products, product)
+		}
 
 		for _, link := range result.Page.Links {
 			c.queueIfNew(link, result.Job.Depth+1)
@@ -81,6 +106,8 @@ func (c *Crawler) Run(ctx context.Context) {
 
 		c.wg.Done()
 	}
+
+	return products
 }
 
 func (c *Crawler) worker(ctx context.Context) {
@@ -133,37 +160,17 @@ func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
 	}
 	defer resp.Body.Close()
 
-	node, err := html.Parse(resp.Body)
+	doc, err := goquery.NewDocumentFromReader(resp.Body)
 	if err != nil {
 		fmt.Println(err)
 		return Page{}
 	}
 
-	links := extractLinks(node, baseURL)
-
-	return Page{URL: job.URL, Links: links}
-}
-
-func extractLinks(node *html.Node, baseURL *url.URL) []string {
-	var links []string
-	var walk func(*html.Node)
-
-	walk = func(node *html.Node) {
-		if node.Type == html.ElementNode && node.Data == "a" {
-			for _, a := range node.Attr {
-				if a.Key == "href" {
-					link, ok := normalizeLink(a.Val, baseURL)
-					if ok {
-						links = append(links, link)
-					}
-					break
-				}
-			}
-		}
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child)
-		}
+	links := extractListingLinks(doc, baseURL)
+	products := []Product(nil)
+	if isCategoryPage(baseURL) {
+		products = extractProducts(doc, baseURL)
 	}
-	walk(node)
-	return links
+
+	return Page{URL: job.URL, Links: links, Products: products}
 }

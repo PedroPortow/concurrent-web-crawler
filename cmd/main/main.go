@@ -2,22 +2,47 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
 	"time"
 
 	"github.com/pedroportow/concurrent-web-crawler/internal/crawler"
 )
 
 const URL = "https://books.toscrape.com/"
+const outputFile = "products.json"
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
+	start := time.Now()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 
-	c := crawler.New(&crawler.Config{
+	config := &crawler.Config{
 		InitialURL:  URL,
-		MaxDepth:    10,
-		WorkerCount: 10,
-	})
+		MaxDepth:    999,
+		WorkerCount: 32,
+	}
 
-	c.Run(ctx)
+	c := crawler.New(config)
+
+	products := c.Run(ctx)
+
+	data, err := json.MarshalIndent(products, "", "  ")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := os.WriteFile(outputFile, data, 0o644); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Printf(
+		"WORKERS -> %d PRODUCTES -> %d TEMPO=%s\n",
+		config.WorkerCount,
+		len(products),
+		time.Since(start),
+	)
 }
