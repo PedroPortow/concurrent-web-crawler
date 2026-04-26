@@ -116,7 +116,6 @@ func isCategoryPage(currentURL *url.URL) bool {
 
 func extractCategoryLinks(doc *goquery.Document, baseURL *url.URL) []string {
 	var links []string
-	seen := make(map[string]struct{})
 
 	doc.Find(".side_categories ul li ul li a[href]").Each(func(_ int, s *goquery.Selection) {
 		href, ok := s.Attr("href")
@@ -129,11 +128,6 @@ func extractCategoryLinks(doc *goquery.Document, baseURL *url.URL) []string {
 			return
 		}
 
-		if _, exists := seen[link]; exists {
-			return
-		}
-
-		seen[link] = struct{}{}
 		links = append(links, link)
 	})
 

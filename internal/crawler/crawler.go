@@ -2,7 +2,7 @@ package crawler
 
 import (
 	"context"
-	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sync"
@@ -65,10 +65,9 @@ func New(config *Config) *Crawler {
 }
 
 func (c *Crawler) Run(ctx context.Context) []Product {
-	productIndex := make(map[string]int)
 	var products []Product
 
-	for i := 0; i < c.config.WorkerCount; i++ {
+	for range c.config.WorkerCount {
 		go c.worker(ctx)
 	}
 
@@ -81,24 +80,7 @@ func (c *Crawler) Run(ctx context.Context) []Product {
 	}()
 
 	for result := range c.results {
-		if result.Page.URL == "" {
-			c.wg.Done()
-			continue
-		}
-
-		for _, product := range result.Page.Products {
-			if product.ProductURL == "" {
-				continue
-			}
-
-			if idx, exists := productIndex[product.ProductURL]; exists {
-				products[idx] = product
-				continue
-			}
-
-			productIndex[product.ProductURL] = len(products)
-			products = append(products, product)
-		}
+		products = append(products, result.Page.Products...)
 
 		for _, link := range result.Page.Links {
 			c.queueIfNew(link, result.Job.Depth+1)
@@ -141,13 +123,13 @@ func (c *Crawler) queueIfNew(link string, depth int) {
 func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
 	baseURL, err := url.Parse(job.URL)
 	if err != nil {
-		fmt.Println(err)
+		log.Println(err)
 		return Page{}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, job.URL, nil)
 	if err != nil {
-		fmt.Println(err)
+		log.Println(err)
 		return Page{}
 	}
 
@@ -155,19 +137,19 @@ func (c *Crawler) fetchAndParse(ctx context.Context, job Job) Page {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		fmt.Println(err)
+		log.Println(err)
 		return Page{}
 	}
 	defer resp.Body.Close()
 
 	doc, err := goquery.NewDocumentFromReader(resp.Body)
 	if err != nil {
-		fmt.Println(err)
+		log.Println(err)
 		return Page{}
 	}
 
 	links := extractListingLinks(doc, baseURL)
-	products := []Product(nil)
+	var products []Product
 	if isCategoryPage(baseURL) {
 		products = extractProducts(doc, baseURL)
 	}
